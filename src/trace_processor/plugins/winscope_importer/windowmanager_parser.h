@@ -20,9 +20,12 @@
 #include <cstdint>
 #include <optional>
 
+#include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
+#include "protos/third_party/android/frameworks/base/proto/tracing/winscope/windowmanager.pbzero.h"
 #include "src/trace_processor/importers/common/arg_sink.h"
 #include "src/trace_processor/importers/proto/proto_to_args_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_context.h"
 #include "src/trace_processor/tables/winscope_tables_py.h"
 #include "src/trace_processor/util/descriptors.h"
@@ -39,8 +42,10 @@ class WindowManagerParser {
  private:
   tables::WindowManagerTable::Id InsertSnapshotRow(
       int64_t timestamp,
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
+      const com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
           entry_decoder,
+      const com::android::internal::pbzero::WindowManagerServiceDumpProto::
+          Decoder& service_decoder,
       std::optional<uint32_t> sequence_id);
   void InsertWindowContainerRows(
       int64_t timestamp,
@@ -58,6 +63,7 @@ class WindowManagerParser {
 
   WinscopeContext* const context_;
   WindowManagerHierarchyWalker hierarchy_walker_;
+  DfsWalkStrategy dfs_strategy_;
   util::ProtoToArgsParser args_parser_;
   std::optional<tables::WinscopeTransformTable::Id> transform_id_;
 };

@@ -21,11 +21,13 @@
 
 #include "perfetto/ext/base/base64.h"
 #include "perfetto/protozero/field.h"
+#include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/windowmanager.pbzero.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_proto_mapping.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/tables/winscope_tables_py.h"
@@ -46,10 +48,14 @@ void WindowManagerParser::Parse(int64_t timestamp,
                                 std::optional<uint32_t> sequence_id) {
   com::android::internal::pbzero::WindowManagerTraceEntry::Decoder
       entry_decoder(blob);
+  com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
+      service_decoder(entry_decoder.window_manager_service());
 
-  auto snapshot_id = InsertSnapshotRow(timestamp, entry_decoder, sequence_id);
+  auto snapshot_id =
+      InsertSnapshotRow(timestamp, entry_decoder, service_decoder, sequence_id);
 
-  auto result = hierarchy_walker_.ExtractWindowContainers(entry_decoder);
+  auto result =
+      hierarchy_walker_.ExtractWindowContainers(dfs_strategy_, entry_decoder);
   if (result.has_parse_error) {
     context_->trace_processor_context_->stats_tracker->IncrementStats(
         stats::winscope_windowmanager_parse_errors);
@@ -61,8 +67,10 @@ void WindowManagerParser::Parse(int64_t timestamp,
 
 tables::WindowManagerTable::Id WindowManagerParser::InsertSnapshotRow(
     int64_t timestamp,
-    com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
+    const com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
         entry_decoder,
+    const com::android::internal::pbzero::WindowManagerServiceDumpProto::
+        Decoder& service_decoder,
     std::optional<uint32_t> sequence_id) {
   const auto pruned_entry_proto =
       windowmanager_proto_clone::CloneEntryProtoPruningChildren(entry_decoder);
@@ -80,9 +88,8 @@ tables::WindowManagerTable::Id WindowManagerParser::InsertSnapshotRow(
           ->InternString(base::StringView(base::Base64Encode(
               pruned_proto_bytes.data, pruned_proto_bytes.size)))
           .raw_id();
-  com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
-      service(entry_decoder.window_manager_service());
-  row.focused_display_id = static_cast<uint32_t>(service.focused_display_id());
+  row.focused_display_id =
+      static_cast<uint32_t>(service_decoder.focused_display_id());
   if (sequence_id) {
     row.sequence_id = *sequence_id;
   }

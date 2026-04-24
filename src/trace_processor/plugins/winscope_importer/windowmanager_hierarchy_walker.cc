@@ -21,6 +21,7 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/protozero/proto_decoder.h"
+#include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/view/displayinfo.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/view/windowlayoutparams.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/windowmanager.pbzero.h"
@@ -49,17 +50,36 @@ WindowManagerHierarchyWalker::WindowManagerHierarchyWalker(StringPool* pool)
 
 WindowManagerHierarchyWalker::ExtractResult
 WindowManagerHierarchyWalker::ExtractWindowContainers(
+    WalkStrategy& strategy,
     const com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
         entry) {
-  com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
-      service(entry.window_manager_service());
-  com::android::internal::pbzero::RootWindowContainerProto::Decoder root(
-      service.root_window_container());
-
+  current_display_id_ = -1;
+  current_rect_depth_ = 0;
   std::vector<ExtractedWindowContainer> result;
-  auto status = ParseRootWindowContainer(root, &result);
+  bool error = false;
+  bool has_root = false;
 
-  return ExtractResult{std::move(result), !status.ok()};
+  auto onRoot = [&](const com::android::internal::pbzero::
+                        RootWindowContainerProto::Decoder& root) {
+    auto status = ParseRootWindowContainer(root, &result);
+    if (!status.ok())
+      error = true;
+    has_root = true;
+  };
+
+  auto onChild = [&](const com::android::internal::pbzero::
+                         WindowContainerChildProto::Decoder& child,
+                     int32_t parent_token, uint32_t child_index) {
+    auto status = ParseWindowContainerChildProto(child, parent_token,
+                                                 child_index, &result);
+    if (!status.ok())
+      error = true;
+  };
+
+  strategy.Walk(entry, onRoot, onChild);
+
+  bool has_parse_error = error || !has_root;
+  return ExtractResult{std::move(result), has_parse_error};
 }
 
 base::Status WindowManagerHierarchyWalker::ParseRootWindowContainer(
@@ -87,30 +107,6 @@ base::Status WindowManagerHierarchyWalker::ParseRootWindowContainer(
       window_container.visible(), std::nullopt, std::nullopt,
       std::move(pruned_proto), kRootWindowContainerId});
 
-  return ParseWindowContainerChildren(window_container, tokenAndTitle->token,
-                                      result);
-}
-
-base::Status WindowManagerHierarchyWalker::ParseWindowContainerChildren(
-    const com::android::internal::pbzero::WindowContainerProto::Decoder&
-        window_container,
-    int32_t parent_token,
-    std::vector<ExtractedWindowContainer>* result) {
-  bool has_parse_error = false;
-  uint32_t index = 0;
-  for (auto it = window_container.children(); it; ++it) {
-    com::android::internal::pbzero::WindowContainerChildProto::Decoder child(
-        *it);
-    auto status =
-        ParseWindowContainerChildProto(child, parent_token, index, result);
-    if (!status.ok()) {
-      has_parse_error = true;
-    }
-    ++index;
-  }
-  if (has_parse_error) {
-    return base::ErrStatus(kErrorMessageMissingField);
-  }
   return base::OkStatus();
 }
 
@@ -169,8 +165,7 @@ base::Status WindowManagerHierarchyWalker::ParseWindowContainerProto(
       window_container.visible(), std::nullopt, std::nullopt,
       std::move(pruned_proto), kWindowContainerId});
 
-  return ParseWindowContainerChildren(window_container, tokenAndTitle->token,
-                                      result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseDisplayContentProto(
@@ -218,7 +213,7 @@ base::Status WindowManagerHierarchyWalker::ParseDisplayContentProto(
   current_display_id_ = display_content.id();
   current_rect_depth_ = 1;
 
-  return ParseWindowContainerChildren(window_container, token, result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseDisplayAreaProto(
@@ -252,7 +247,7 @@ base::Status WindowManagerHierarchyWalker::ParseDisplayAreaProto(
       title, token, parent_token, child_index, window_container.visible(),
       std::nullopt, std::nullopt, std::move(pruned_proto), kDisplayAreaId});
 
-  return ParseWindowContainerChildren(window_container, token, result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseTaskProto(
@@ -299,14 +294,7 @@ base::Status WindowManagerHierarchyWalker::ParseTaskProto(
       window_container.visible(), std::nullopt, name_override,
       std::move(pruned_proto), kTaskId});
 
-  com::android::internal::pbzero::WindowContainerProto::Decoder&
-      window_container_with_children =
-          task_fragment_window_container.has_children()
-              ? task_fragment_window_container
-              : task_window_container;
-
-  return ParseWindowContainerChildren(window_container_with_children,
-                                      tokenAndTitle->token, result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseActivityRecordProto(
@@ -339,7 +327,7 @@ base::Status WindowManagerHierarchyWalker::ParseActivityRecordProto(
       title, token, parent_token, child_index, activity.visible(), std::nullopt,
       std::nullopt, std::move(pruned_proto), kActivityId});
 
-  return ParseWindowContainerChildren(window_container, token, result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseWindowTokenProto(
@@ -368,7 +356,7 @@ base::Status WindowManagerHierarchyWalker::ParseWindowTokenProto(
       title, token, parent_token, child_index, window_container.visible(),
       std::nullopt, std::nullopt, std::move(pruned_proto), kWindowTokenId});
 
-  return ParseWindowContainerChildren(window_container, token, result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseWindowStateProto(
@@ -419,8 +407,7 @@ base::Status WindowManagerHierarchyWalker::ParseWindowStateProto(
       window_state.is_visible(), rect, name_override, std::move(pruned_proto),
       kWindowStateId});
 
-  return ParseWindowContainerChildren(window_container, tokenAndTitle->token,
-                                      result);
+  return base::OkStatus();
 }
 
 base::Status WindowManagerHierarchyWalker::ParseTaskFragmentProto(
@@ -447,8 +434,7 @@ base::Status WindowManagerHierarchyWalker::ParseTaskFragmentProto(
       window_container.visible(), std::nullopt, std::nullopt,
       std::move(pruned_proto), kTaskFragmentId});
 
-  return ParseWindowContainerChildren(window_container, tokenAndTitle->token,
-                                      result);
+  return base::OkStatus();
 }
 
 base::StatusOr<WindowManagerHierarchyWalker::TokenAndTitle>

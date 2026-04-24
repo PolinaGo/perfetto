@@ -21545,6 +21545,7 @@ filegroup {
         "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_parser.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.cc",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_importer.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_module.cc",
