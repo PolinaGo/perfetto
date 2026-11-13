@@ -17,6 +17,7 @@ from python.generators.diff_tests.testing import Path
 from python.generators.diff_tests.testing import Csv
 from python.generators.diff_tests.testing import DiffTestBlueprint
 from python.generators.diff_tests.testing import TestSuite
+from python.generators.diff_tests.testing import TextProto
 
 
 class WindowManager(TestSuite):
@@ -75,6 +76,53 @@ class WindowManager(TestSuite):
         out=Csv("""
         "COUNT(*)"
         2
+        """))
+
+  def test_snapshot_omits_window_containers(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 1000
+          [com.android.internal.FrameworksNativeWinscopeTracePacket.winscope_extensions] {
+            [com.android.internal.FrameworksBaseWinscopeExtensions.windowmanager] {
+              elapsed_realtime_nanos: 1000
+              window_manager_service {
+                focused_display_id: 1
+                version: 2
+                root_window_container {
+                  window_container {
+                    identifier { hash_code: 1 title: "root" }
+                    children {
+                      window_container {
+                        identifier { hash_code: 3 title: "recursive_child" }
+                      }
+                    }
+                  }
+                }
+                window_containers {
+                  token: 2
+                  window_container {
+                    identifier { hash_code: 2 title: "flat_child" }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.winscope.windowmanager;
+        SELECT args.key, args.display_value
+        FROM android_windowmanager AS wm
+        JOIN args ON wm.arg_set_id = args.arg_set_id
+        ORDER BY args.key;
+        """,
+        out=Csv("""
+        "key","display_value"
+        "elapsed_realtime_nanos","1000"
+        "window_manager_service.focused_display_id","1"
+        "window_manager_service.version","2"
         """))
 
   def test_windowcontainer_has_expected_rows(self):

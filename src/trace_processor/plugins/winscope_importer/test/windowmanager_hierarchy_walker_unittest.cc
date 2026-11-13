@@ -20,6 +20,7 @@
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
 #include "src/trace_processor/plugins/winscope_importer/test/windowmanager_sample_protos.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::winscope {
@@ -425,4 +426,36 @@ TEST_F(WindowManagerHierarchyWalkerTest, WindowStateNameOverrides) {
            expectedRectWindowState2, "WindowState", "state - WindowState"},
       });
 }
+
+TEST_F(WindowManagerHierarchyWalkerTest, EntryPrunesNestedAndFlatHierarchy) {
+  protozero::HeapBuffered<
+      com::android::internal::pbzero::WindowManagerTraceEntry>
+      src;
+  src->set_elapsed_realtime_nanos(10);
+  auto* service = src->set_window_manager_service();
+  service->set_focused_display_id(7);
+  service->set_version(2);
+  auto* root_wc = service->set_root_window_container()->set_window_container();
+  root_wc->set_visible(true);
+  root_wc->add_children()->set_window_container()->set_visible(true);
+  auto* flat_child = service->add_window_containers();
+  flat_child->set_token(2);
+  flat_child->set_window_container()->set_visible(true);
+  service->add_window_containers()->set_token(3);
+  std::string bytes = src.SerializeAsString();
+
+  auto pruned = windowmanager_proto_clone::CloneEntryProtoPruningChildren(
+      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(bytes));
+
+  com::android::internal::pbzero::WindowManagerTraceEntry::Decoder entry(
+      pruned.data(), pruned.size());
+  EXPECT_EQ(entry.elapsed_realtime_nanos(), 10u);
+  com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder dst(
+      entry.window_manager_service());
+  EXPECT_FALSE(dst.has_root_window_container());
+  EXPECT_FALSE(dst.has_window_containers());
+  EXPECT_EQ(dst.focused_display_id(), 7);
+  EXPECT_EQ(dst.version(), 2);
+}
+
 }  // namespace perfetto::trace_processor::winscope
