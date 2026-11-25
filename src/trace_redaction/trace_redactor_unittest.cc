@@ -1462,4 +1462,84 @@ TEST(TraceRedactorTest, MAYBE_RedactsOomScoreAdjUpdateEvents) {
   }
 }
 
+TEST(TraceRedactorTest, ConditionalPassSkippedWhenDisabledAndRunsWhenEnabled) {
+  class ConditionalPass final : public TraceRedactorPass {
+   public:
+    explicit ConditionalPass(bool* redact_called)
+        : redact_called_(redact_called) {}
+
+    bool ShouldRun(const Context& ctx) const override {
+      return ctx.synthetic_process != nullptr;
+    }
+
+    base::Status Redact(std::string_view view,
+                        Context* ctx,
+                        std::string* output_buffer) const override {
+      *redact_called_ = true;
+      TraceRedactorPass pass;
+      pass.emplace_augment<DummyAugmentTimestamp<200>>();
+      return pass.Redact(view, ctx, output_buffer);
+    }
+
+   private:
+    bool* redact_called_;
+  };
+
+  protos::gen::Trace trace;
+  {
+    auto* packet = trace.add_packet();
+    packet->set_timestamp(10);
+    packet->set_trusted_uid(500);
+  }
+  std::string serialized = trace.SerializeAsString();
+
+  auto make_redactor = [](bool* redact_called) {
+    auto redactor = std::make_unique<TraceRedactor>();
+    auto* pass1 = redactor->add_pass();
+    pass1->emplace_collect<DummyCollect>();
+    pass1->emplace_augment<DummyAugmentTimestamp<100>>();
+    redactor->AddPass(std::make_unique<ConditionalPass>(redact_called));
+    return redactor;
+  };
+
+  // Case 1: synthetic_process is null -> Pass 2 is skipped without calling
+  // Redact().
+  {
+    bool redact_called = false;
+    auto redactor = make_redactor(&redact_called);
+    Context context;
+    std::string output;
+    ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
+    EXPECT_FALSE(redact_called);
+
+    protos::pbzero::Trace::Decoder decoded(output);
+    std::vector<uint64_t> timestamps;
+    for (auto it = decoded.packet(); it; ++it) {
+      timestamps.push_back(
+          protos::pbzero::TracePacket::Decoder(it->as_bytes()).timestamp());
+    }
+    EXPECT_THAT(timestamps, testing::ElementsAre(10u, 100u));
+  }
+
+  // Case 2: synthetic_process is set -> Pass 2 runs.
+  {
+    bool redact_called = false;
+    auto redactor = make_redactor(&redact_called);
+    Context context;
+    context.synthetic_process = std::make_unique<SyntheticProcess>(
+        4194305, std::vector<int32_t>{4194306});
+    std::string output;
+    ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
+    EXPECT_TRUE(redact_called);
+
+    protos::pbzero::Trace::Decoder decoded(output);
+    std::vector<uint64_t> timestamps;
+    for (auto it = decoded.packet(); it; ++it) {
+      timestamps.push_back(
+          protos::pbzero::TracePacket::Decoder(it->as_bytes()).timestamp());
+    }
+    EXPECT_THAT(timestamps, testing::ElementsAre(10u, 100u, 200u));
+  }
+}
+
 }  // namespace perfetto::trace_redaction

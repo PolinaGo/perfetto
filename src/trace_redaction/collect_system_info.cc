@@ -86,6 +86,13 @@ base::Status BuildSyntheticThreads::Build(Context* context) const {
   }
 
   auto& system_info = context->system_info.value();
+  // Traces without ftrace events (e.g. stack-sample or Java heap dump traces)
+  // have no observed CPUs and therefore do not need a synthetic process. Since
+  // the unified pipeline runs before knowing which data sources a trace
+  // contains, leave `context->synthetic_process` unset and succeed.
+  if (system_info.cpu_count() == 0) {
+    return base::OkStatus();
+  }
 
   auto tgid = system_info.AllocateSynthThread();
 

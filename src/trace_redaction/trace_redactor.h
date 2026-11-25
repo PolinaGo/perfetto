@@ -28,7 +28,8 @@
 namespace perfetto::trace_redaction {
 
 // Represents a single redaction pass containing its own sequence of collect,
-// build, transform, and augment primitives.
+// build, transform, and augment primitives. Subclasses may override ShouldRun()
+// and Redact() to conditionally compose or skip passes based on `Context`.
 class TraceRedactorPass {
  public:
   TraceRedactorPass();
@@ -79,11 +80,14 @@ class TraceRedactorPass {
     return ptr;
   }
 
+  // Returns false to skip this pass without allocating or copying buffers.
+  virtual bool ShouldRun(const Context&) const { return true; }
+
   // Executes the pass: Collect -> Validate -> Build -> Transform -> Augment.
   // Transformed and augmented packets are appended to `output_buffer`.
-  base::Status Redact(std::string_view view,
-                      Context* context,
-                      std::string* output_buffer) const;
+  virtual base::Status Redact(std::string_view view,
+                              Context* context,
+                              std::string* output_buffer) const;
 
  private:
   // Runs all collectors on a packet before moving to the next packet.
@@ -159,11 +163,21 @@ class TraceRedactor {
   // Adds a new pass to the redaction pipeline and returns a pointer to it.
   TraceRedactorPass* add_pass();
 
+  // Adds a custom pass implementation to the redaction pipeline.
+  void AddPass(std::unique_ptr<TraceRedactorPass> pass);
+
   // Entry point for redacting a trace. Coordinates execution across all passes.
   // Regardless of success/failure, `context` will contain the current state.
   base::Status Redact(std::string_view source_filename,
                       std::string_view dest_filename,
                       Context* context) const;
+
+  // In-memory variant of Redact(). `input` is a serialized, uncompressed
+  // Trace and must stay valid for the duration of the call. `output` is
+  // cleared and receives the redacted serialized Trace.
+  base::Status RedactBuffer(std::string_view input,
+                            std::string* output,
+                            Context* context) const;
 
   // Convenience helper methods that forward to the current pass
   // (creates a pass if `passes_` is empty).

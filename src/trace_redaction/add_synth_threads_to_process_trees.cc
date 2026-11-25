@@ -63,9 +63,12 @@ base::Status AddSythThreadsToProcessTrees::Transform(
     std::string* packet) const {
   PERFETTO_DCHECK(packet);
 
+  // Traces without ftrace sched events (e.g. stack-sample or Java heap dump
+  // traces) do not build a synthetic process during Build(). Since Pass 1 uses
+  // a single unified pipeline across all profile types, treat a missing
+  // synthetic process as a no-op rather than an error.
   if (!context.synthetic_process) {
-    return base::ErrStatus(
-        "AddSythThreadsToProcessTrees: missing synthentic threads.");
+    return base::OkStatus();
   }
 
   const auto& synthetic_process = *context.synthetic_process;
