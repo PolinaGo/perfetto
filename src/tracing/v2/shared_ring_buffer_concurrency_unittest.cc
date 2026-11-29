@@ -272,14 +272,11 @@ void RunStress(const StressParams& params, StressStats* stats) {
     if (loss_reports == 0) {
       EXPECT_EQ(reader_discarded, 0u) << "writer " << w;
     } else {
-      // A reported loss must originate from a writer failure. It can also
-      // discard good fragments sharing the flagged chunk. Each fragment in
-      // this test needs at least eight payload bytes and one size byte.
+      // A reported loss must originate from a writer failure. Each flagged
+      // chunk holds at most one fragment because the writer releases it on
+      // publication.
       EXPECT_LE(loss_reports, unwritten[w] + dropped[w]) << "writer " << w;
-      const uint32_t max_fragments =
-          (params.chunk_size - kTargetBufferPayloadOffset) / 9;
-      EXPECT_LE(reader_discarded, loss_reports * max_fragments)
-          << "writer " << w;
+      EXPECT_LE(reader_discarded, loss_reports) << "writer " << w;
     }
 
     stats->received += sequences.size();

@@ -162,11 +162,13 @@ TEST(SharedRingBufferReaderTest, DrainRetriesWriterPublication) {
       SharedRingBufferReader reader(ring.get(), &delegate);
       SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
       ASSERT_TRUE(WriteFragment(&writer, "before"));
-      if (report_loss)
-        writer.RecordDataLoss();
       const auto range = writer.BeginFragment(5, false);
       ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
       memcpy(range.begin, "after", 5);
+      // Record loss while the second fragment is open so the publication sets
+      // kFlagDataLoss on chunk 0.
+      if (report_loss)
+        writer.RecordDataLoss();
 
       uint32_t attempts = 0;
       Internals::SetBeforeStateTransitionCallback(&reader, [&] {
@@ -933,15 +935,19 @@ TEST(SharedRingBufferReaderTest, DiscardsAllPublishedFragmentsAfterLoss) {
     SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
 
     ASSERT_TRUE(WriteFragment(&writer, "before"));
+    const auto range = writer.BeginFragment(5, false);
+    ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
+    memcpy(range.begin, "after", 5);
     writer.RecordDataLoss();
-    ASSERT_TRUE(WriteFragment(&writer, "after"));
+    ASSERT_EQ(writer.EndFragment(5, false), EndFragmentResult::kSuccess);
     ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 1u);
     if (writer_is_appending) {
-      const auto range = writer.BeginFragment(5, false);
-      ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
-      memcpy(range.begin, "clean", 5);
-    } else {
-      ASSERT_EQ(writer.FinishCurrentChunk(), EndFragmentResult::kSuccess);
+      // SharedRingBufferWriter releases flagged chunks on publication, but the
+      // ABI still allows another producer to keep appending to one.
+      const uint32_t complete =
+          ring->LoadChunkStateWordAcquire(ChunkIndex::FromIndex(0));
+      ASSERT_TRUE(ring->TryReacquireChunkForWriting(ChunkIndex::FromIndex(0),
+                                                    complete));
     }
 
     const auto result = reader.Drain(1);
@@ -956,13 +962,9 @@ TEST(SharedRingBufferReaderTest, DiscardsAllPublishedFragmentsAfterLoss) {
           ring->LoadChunkStateWordAcquire(ChunkIndex::FromIndex(0));
       EXPECT_EQ(ChunkStateOf(word), ChunkState::kRewriteRequested);
       EXPECT_EQ(NumFragmentsOf(word), 2u);
-      // The loss has been reported. The unpublished fragment can move to a
-      // clean chunk without repeating it.
-      ASSERT_EQ(writer.EndFragment(5, false), EndFragmentResult::kSuccess);
-      EXPECT_EQ(writer.GetStats().relocations, 1u);
-    } else {
-      ASSERT_TRUE(WriteFragment(&writer, "clean"));
+      ASSERT_TRUE(ring->TryAcknowledgeRewrite(ChunkIndex::FromIndex(0), word));
     }
+    ASSERT_TRUE(WriteFragment(&writer, "clean"));
     ASSERT_EQ(writer.FinishCurrentChunk(), EndFragmentResult::kSuccess);
     reader.Drain(4);
     EXPECT_EQ(delegate.AllFragments(), std::vector<std::string>{"clean"});
@@ -977,10 +979,10 @@ TEST(SharedRingBufferReaderTest, PendingLossSurvivesReaderWinningPublication) {
   SharedRingBufferReader reader(ring.get(), &delegate);
   SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, "before"));
-  writer.RecordDataLoss();
   const auto range = writer.BeginFragment(5, false);
   ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
   memcpy(range.begin, "after", 5);
+  writer.RecordDataLoss();
 
   // The new fragment and loss flag are still unpublished. The reader may
   // deliver the older fragment, then request a rewrite.

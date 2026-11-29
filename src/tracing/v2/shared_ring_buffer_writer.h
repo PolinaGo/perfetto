@@ -206,12 +206,15 @@ class SharedRingBufferWriter {
   EndFragmentResult FinishCurrentChunk();
 
   // Records loss for the next chunk publication.
-  // - A cached chunk can still be reused, even when the ring buffer is full.
-  // - The publication sets kFlagDataLoss. The reader discards all published
-  //   fragments in that chunk. Even complete packets before or after the gap
-  //   are discarded. The flag cannot identify which packets are safe.
+  // - If the writer holds a cached Complete chunk, this releases it so the
+  //   loss flag does not cause the reader to discard fragments already
+  //   published there. The next fragment claims a new chunk with kFlagDataLoss.
+  // - If a fragment is already open, publishing that chunk sets kFlagDataLoss.
+  // - The reader discards all published fragments in the flagged chunk and
+  //   reports the gap. The writer releases the flagged chunk on publication,
+  //   so later fragments start in a clean chunk.
   // - Data already delivered by the reader cannot be retracted.
-  void RecordDataLoss() { data_loss_pending_ = true; }
+  void RecordDataLoss();
 
   // True until a claimed or published chunk carries the recorded loss. This
   // includes a loss flag that a pending relocation inherited from the
@@ -273,8 +276,7 @@ class SharedRingBufferWriter {
   PERFETTO_ALWAYS_INLINE uint32_t
   MakeCompleteStateWord(bool continues_on_next) const;
   // Updates the cached state after |complete_word| was published.
-  PERFETTO_ALWAYS_INLINE void OnChunkPublished(uint32_t complete_word,
-                                               bool continues_on_next);
+  PERFETTO_ALWAYS_INLINE void OnChunkPublished(uint32_t complete_word);
   BeginFragmentResult AcquireNewChunk(uint32_t continuation_flags);
   // Only the just-ended fragment can be complete but unpublished:
   // - A size of zero is a valid empty fragment.
@@ -401,22 +403,25 @@ inline uint32_t SharedRingBufferWriter::MakeCompleteStateWord(
                            flags, num_fragments_, writer_id_);
 }
 
-inline void SharedRingBufferWriter::OnChunkPublished(uint32_t complete_word,
-                                                     bool continues_on_next) {
+inline void SharedRingBufferWriter::OnChunkPublished(uint32_t complete_word) {
   expected_state_word_ = complete_word;
   data_loss_pending_ = false;
   PERFETTO_DCHECK(payload_end_ <= chunk_size_);
   PERFETTO_DCHECK(size_directory_bytes_ <= chunk_size_ - payload_end_);
 
-  // Discard the cached handle if any of these limits prevents reuse:
-  // - continues_on_next: kFlagContinuesOnNextChunk describes the last
-  //   fragment. If another fragment follows, the flag describes the wrong
-  //   fragment and the reader cannot identify the split packet.
+  // Discard the cached handle if reusing this chunk is invalid or would widen
+  // a loss:
+  // - kFlagContinuesOnNextChunk describes the last fragment. If another
+  //   fragment follows, the flag describes the wrong fragment and the reader
+  //   cannot identify the split packet.
+  // - kFlagDataLoss causes the reader to discard every published fragment in
+  //   the chunk. Releasing it here keeps the next fragment in a clean chunk.
   // - num_fragments_ reached kMaxFragmentsPerChunk.
   // - At most one byte remains between the payload and the size directory.
   //   BeginFragment() requires a non-empty range plus one size byte, even
   //   if the caller later ends the fragment with a size of zero.
-  if (continues_on_next || num_fragments_ >= kMaxFragmentsPerChunk ||
+  if ((complete_word & (kFlagContinuesOnNextChunk | kFlagDataLoss)) ||
+      num_fragments_ >= kMaxFragmentsPerChunk ||
       chunk_size_ - payload_end_ - size_directory_bytes_ <= 1) {
     ResetCurrentChunk();
   }
@@ -433,13 +438,15 @@ SharedRingBufferWriter::BeginFragment(uint32_t min_size,
   // new chunk because only AcquireNewChunk() sets kFlagContinuesFromPrevChunk.
   PERFETTO_DCHECK(!continues_from_prev || !cur_chunk_);
 
-  // Try the cached Complete chunk before a new reservation.
+  // Try the cached Complete chunk before a new reservation. RecordDataLoss()
+  // and OnChunkPublished() release the cached handle whenever loss is pending
+  // or published, so a cached Complete chunk is always clean.
   if (PERFETTO_LIKELY(cur_chunk_ && min_size <= max_fragment_size_)) {
     PERFETTO_DCHECK(cur_chunk_state() == ChunkState::kComplete);
+    PERFETTO_DCHECK(!data_loss_pending_);
+    PERFETTO_DCHECK((expected_state_word_ &
+                     (kFlagContinuesOnNextChunk | kFlagDataLoss)) == 0);
     const uint32_t available = MaxFragmentSizeInCurrentChunk();
-    // Pending loss does not prevent reuse, which requires no new reservation.
-    // The next publication sets kFlagDataLoss. The reader then discards all
-    // published fragments in this chunk, including those before the loss.
     if (available >= min_size && ring_->TryReacquireChunkForWriting(
                                      cur_chunk_idx_, expected_state_word_)) {
       expected_state_word_ =
@@ -482,7 +489,7 @@ SharedRingBufferWriter::EndFragment(uint32_t size, bool continues_on_next) {
   uint32_t expected = expected_state_word_;
   if (PERFETTO_LIKELY(ring_->TryReleaseChunkAsComplete(
           cur_chunk_idx_, complete_word, &expected))) {
-    OnChunkPublished(complete_word, continues_on_next);
+    OnChunkPublished(complete_word);
     return EndFragmentResult::kSuccess;
   }
   return ReleaseCurrentChunkAsComplete(size, continues_on_next);

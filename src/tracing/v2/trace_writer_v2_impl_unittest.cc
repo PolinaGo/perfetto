@@ -378,18 +378,21 @@ TEST_F(TraceWriterV2ImplTest, DropWhenFullThenReportLoss) {
   task_runner_.RunUntilIdle();
   ReadPackets();
 
-  // The first chunk after the loss carries kFlagDataLoss. The reader discards
-  // all of its fragments, so this packet is lost too.
+  // The first chunk after the loss carries kFlagDataLoss and is released on
+  // publication. The reader discards that packet, and the next packet starts
+  // in a clean chunk without Flush().
   WritePacket(writer.get(), "in flagged chunk");
-  writer->Flush();
   WritePacket(writer.get(), "recovered");
+  WritePacket(writer.get(), "after recovery");
   writer.reset();
   task_runner_.RunUntilIdle();
 
   const auto packets = ReadPackets();
-  ASSERT_EQ(packets.size(), 1u);
+  ASSERT_EQ(packets.size(), 2u);
   EXPECT_EQ(packets[0].packet.for_testing().str(), "recovered");
   EXPECT_NE(packets[0].previous_dropped, 0u);
+  EXPECT_EQ(packets[1].packet.for_testing().str(), "after recovery");
+  EXPECT_EQ(packets[1].previous_dropped, 0u);
 }
 
 // Failed claims leave reserved positions that only the reader can move past.
@@ -759,10 +762,11 @@ TEST_F(TraceWriterV2ImplTest, RelocationDropDiscardsPacketAndReportsLoss) {
   EXPECT_EQ(num_drain_requests_, 1u);
   EXPECT_EQ(NumStalls(), 0u);
 
-  // The drain freed the ring buffer. The first chunk after the loss carries
-  // kFlagDataLoss. The reader discards all of its fragments.
+  // The posted drain frees the ring buffer. The first chunk after the loss
+  // carries kFlagDataLoss and is released on publication, so the next packet
+  // lands in a clean chunk without Flush().
+  task_runner_.RunUntilIdle();
   WritePacket(writer.get(), "in flagged chunk");
-  writer->Flush();
   WritePacket(writer.get(), "recovered");
   writer.reset();
   task_runner_.RunUntilIdle();

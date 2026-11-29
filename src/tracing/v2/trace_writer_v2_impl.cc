@@ -234,8 +234,8 @@ protozero::ContiguousMemoryRange TraceWriterV2Impl::BeginPacketFragmentSlowPath(
 
 inline void TraceWriterV2Impl::EndPacketFragment(bool continues_on_next) {
   if (!fragment_begin_) {
-    // The packet went to the drop buffer. The next publication carries
-    // kFlagDataLoss, even if it reuses a cached chunk.
+    // The packet went to the drop buffer. The next chunk publication carries
+    // kFlagDataLoss.
     return;
   }
 

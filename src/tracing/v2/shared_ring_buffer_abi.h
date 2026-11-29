@@ -526,9 +526,10 @@ enum PayloadFlags : uint32_t {
   // - The flag does not identify where data was lost within the chunk.
   // - The reader discards all published fragments and reports loss.
   //   This includes complete, good packets before or after the gap.
-  // - A writer may keep appending. The flag stays set for that reservation.
-  //   Fragments appended to this chunk are also discarded once published.
-  // This allows cached reuse after loss without forcing a new reservation.
+  // - A writer may keep appending. The flag stays set for that reservation,
+  //   and appended fragments are also discarded once published. Writers
+  //   normally release a flagged chunk instead, so later packets land in a
+  //   clean chunk.
   //
   // TODO(sashwinbalaji): Carry the cause of the loss. TBv2 reports this flag
   // as DATA_LOSS_READ_GAP. v1 reports a full buffer as DATA_LOSS_SMB_FULL.

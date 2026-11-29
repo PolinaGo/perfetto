@@ -99,8 +99,9 @@ class TraceWriterV2ImplTestPeer;
 //
 // If the writer drops any part of a packet:
 // - Its remaining bytes go to the drop buffer.
-// - The next publication sets kFlagDataLoss. The reader discards all
-//   published fragments in that chunk and reports the gap.
+// - The next publication sets kFlagDataLoss and releases its chunk. The reader
+//   discards all published fragments in that chunk and reports the gap, so the
+//   following packet starts in a clean chunk.
 // - The service discards orphan continuations. It still delivers later
 //   complete packets from chunks without the flag.
 //
