@@ -42,7 +42,7 @@ message VulkanMemoryEventAnnotation {
 // types of the memory heaps.
 //
 // Next reserved id: 10 (up to 15).
-// Next id: 21.
+// Next id: 23.
 message VulkanMemoryEvent {
   enum Source {
     SOURCE_UNSPECIFIED = 0;
@@ -100,4 +100,8 @@ message VulkanMemoryEvent {
   optional uint32 memory_type = 18;
   optional uint32 heap = 19;
   optional fixed64 object_handle = 20;
+  // Offset within device_memory (in bytes) for OP_BIND / OP_DESTROY_BOUND.
+  optional uint64 offset = 21;
+  // Thread ID (tid) of the thread that emitted this event.
+  optional uint32 tid = 22;
 }

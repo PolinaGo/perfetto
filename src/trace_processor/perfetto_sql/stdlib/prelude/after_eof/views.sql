@@ -718,6 +718,10 @@ CREATE PERFETTO VIEW vulkan_memory_allocations(
   memory_address LONG,
   -- Memory size.
   memory_size LONG,
+  -- Offset within device_memory (in bytes).
+  offset LONG,
+  -- Unique thread id of the emitting thread.
+  utid JOINID(thread.id),
   -- Scope.
   scope STRING
 )

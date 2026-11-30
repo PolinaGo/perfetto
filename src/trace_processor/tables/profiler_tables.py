@@ -34,6 +34,7 @@ from python.generators.trace_processor_table.public import TableDoc
 from python.generators.trace_processor_table.public import WrappingSqlView
 
 from src.trace_processor.tables.counter_tables import COUNTER_TABLE
+from src.trace_processor.tables.metadata_tables import THREAD_TABLE
 from src.trace_processor.tables.track_tables import TRACK_TABLE
 
 PROFILER_SMAPS_TABLE = Table(
@@ -1522,6 +1523,16 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
         C('object_handle', CppOptional(CppInt64())),
         C('memory_address', CppOptional(CppInt64())),
         C('memory_size', CppOptional(CppInt64())),
+        C(
+            'offset',
+            CppOptional(CppInt64()),
+            cpp_access=CppAccess.READ,
+        ),
+        C(
+            'utid',
+            CppOptional(CppTableId(THREAD_TABLE)),
+            cpp_access=CppAccess.READ,
+        ),
         C('scope', CppString()),
     ],
     tabledoc=TableDoc(
@@ -1541,6 +1552,8 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
             'object_handle': '''''',
             'memory_address': '''''',
             'memory_size': '''''',
+            'offset': '''Offset within device_memory (in bytes).''',
+            'utid': '''Unique thread id of the emitting thread.''',
             'scope': ''''''
         }))
 

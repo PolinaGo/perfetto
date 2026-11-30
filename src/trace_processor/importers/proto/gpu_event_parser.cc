@@ -1098,6 +1098,14 @@ void GpuEventParser::ParseVulkanMemoryEvent(
     vulkan_memory_event_row.memory_size =
         static_cast<int64_t>(vulkan_memory_event.memory_size());
   }
+  if (vulkan_memory_event.has_offset()) {
+    vulkan_memory_event_row.offset =
+        static_cast<int64_t>(vulkan_memory_event.offset());
+  }
+  if (vulkan_memory_event.has_tid() && vulkan_memory_event.tid() != 0) {
+    vulkan_memory_event_row.utid = context_->process_tracker->UpdateThread(
+        vulkan_memory_event.tid(), vulkan_memory_event.pid());
+  }
   if (vulkan_memory_event.has_allocation_scope()) {
     vulkan_memory_event_row.scope =
         vulkan_memory_tracker_.FindAllocationScopeString(
