@@ -718,6 +718,8 @@ CREATE PERFETTO VIEW vulkan_memory_allocations(
   memory_address LONG,
   -- Memory size.
   memory_size LONG,
+  -- Usage category cluster.
+  cluster STRING,
   -- Scope.
   scope STRING
 )
