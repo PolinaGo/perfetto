@@ -360,6 +360,43 @@ TEST_F(ProducerRingBufferArbiterTest, MaybeRequestDrainIsPaced) {
   EXPECT_EQ(num_drain_requests_, 3u);
 }
 
+// MaybeRequestDrainOnFull() always posts a shared drain task, skips repeated
+// calls at the same write_pos, and asks again once new positions are reserved.
+TEST_F(ProducerRingBufferArbiterTest, MaybeRequestDrainOnFullPacesByWritePos) {
+  CreateRingBufferArbiter(/*num_chunks=*/4);
+  auto reserve = [this](uint32_t num_positions) {
+    for (uint32_t i = 0; i < num_positions; ++i) {
+      EXPECT_EQ(reader_ring_buffer_->TryReserveWritePos().result,
+                SharedRingBuffer::ReserveResult::kReserved);
+    }
+  };
+
+  reserve(4);
+  arbiter_->MaybeRequestDrainOnFull();
+  arbiter_->MaybeRequestDrainOnFull();
+  RunOnOtherThread([this] { arbiter_->MaybeRequestDrainOnFull(); });
+  // Always posts, even on the endpoint thread.
+  EXPECT_EQ(num_drain_requests_, 0u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  // Repeated calls at the same write_pos post no more tasks.
+  arbiter_->MaybeRequestDrainOnFull();
+  RunOnOtherThread([this] { arbiter_->MaybeRequestDrainOnFull(); });
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  // Once the reader frees space and writers reserve new positions, another
+  // full-ring drop asks for a drain again.
+  AttachReader();
+  Drain();
+  reserve(4);
+  arbiter_->MaybeRequestDrainOnFull();
+  EXPECT_EQ(num_drain_requests_, 1u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 2u);
+}
+
 // --- Flush ---
 
 TEST_F(ProducerRingBufferArbiterTest, FlushRunsCallbackAfterDrainRequest) {
@@ -400,6 +437,70 @@ TEST_F(ProducerRingBufferArbiterTest, FlushDrainsWhileAnotherDrainIsNotPosted) {
   task_runner_.RunUntilIdle();
   ASSERT_EQ(packets_at_callback.size(), 1u);
   EXPECT_EQ(packets_at_callback[0].packet.for_testing().str(), "flushed");
+}
+
+// Null-callback flushes have nothing to order after the drain, so repeated and
+// concurrent calls share one posted drain task. A callback flush still queues
+// its own drain task ahead of the callback.
+TEST_F(ProducerRingBufferArbiterTest, NullCallbackFlushesShareOneDrainTask) {
+  // With 8 chunks, one packet stays below the drain threshold of 2.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
+  auto writer = CreateWriter();
+  WritePacket(writer.get(), "first");
+
+  // Calls on the endpoint thread and from another thread share one task, and
+  // none calls into the endpoint inline.
+  writer->Flush();
+  arbiter_->Flush({});
+  RunOnOtherThread([this] { arbiter_->Flush({}); });
+  EXPECT_EQ(num_drain_requests_, 0u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  const auto first_packets = ReadPackets();
+  ASSERT_EQ(first_packets.size(), 1u);
+  EXPECT_EQ(first_packets[0].packet.for_testing().str(), "first");
+
+  // While a null-callback flush's shared drain task is pending, a callback
+  // flush still posts its own drain task ahead of the callback.
+  WritePacket(writer.get(), "second");
+  writer->Flush();
+  std::vector<ReadPacket> packets_at_callback;
+  writer->Flush([&] { packets_at_callback = ReadPackets(); });
+  EXPECT_EQ(num_drain_requests_, 1u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 3u);
+  ASSERT_EQ(packets_at_callback.size(), 1u);
+  EXPECT_EQ(packets_at_callback[0].packet.for_testing().str(), "second");
+}
+
+// Without a callback, Flush() does nothing when the ring buffer has no
+// outstanding positions. With a callback, it still posts a drain and runs the
+// callback.
+TEST_F(ProducerRingBufferArbiterTest, NullCallbackFlushSkipsEmptyRing) {
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
+  arbiter_->Flush({});
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 0u);
+
+  auto writer = CreateWriter();
+  WritePacket(writer.get(), "flushed");
+  writer->Flush();
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+  ASSERT_EQ(ReadPackets().size(), 1u);
+
+  // Everything is drained, so another null-callback flush posts no task.
+  writer->Flush();
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  // A callback flush still runs its callback after its drain request.
+  bool flushed = false;
+  writer->Flush([&] { flushed = true; });
+  task_runner_.RunUntilIdle();
+  EXPECT_TRUE(flushed);
+  EXPECT_EQ(num_drain_requests_, 2u);
 }
 
 // Drain requests do not depend on the reader state. Before the reader

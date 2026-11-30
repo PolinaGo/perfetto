@@ -238,8 +238,38 @@ void ProducerRingBufferArbiter::RequestDrain() {
   PostDrainTask(/*force=*/false);
 }
 
+void ProducerRingBufferArbiter::MaybeRequestDrainOnFull() {
+  // Skip if a drain request was already sent at this write_pos. On a full ring
+  // buffer, write_pos cannot advance until the reader drains, so this stops
+  // consecutive drops across writers from sending duplicate drain requests
+  // while the service is busy.
+  if (ring_buffer_.LoadRwPositionsRelaxed().second ==
+      last_drain_request_write_pos_.load(std::memory_order_relaxed)) {
+    return;
+  }
+  // Always post instead of sending directly, because kDrop writers (and
+  // kStallThenDrop while dropping) must not send synchronous IPC on the
+  // endpoint thread. See RequestDrain().
+  PostDrainTask(/*force=*/false);
+}
+
 void ProducerRingBufferArbiter::Flush(std::function<void()> callback) {
-  // Set force=true to queue our own drain task before the callback. The
+  if (!callback) {
+    // Without a callback, there is nothing to order after the drain. Skip the
+    // request if the ring buffer is already empty, and otherwise share a
+    // pending drain task.
+    //
+    // A writer calls this after reserving its position in rw_positions and
+    // publishing its chunk. If this load sees write_pos == read_pos, read_pos
+    // has already passed that publication.
+    const auto [read_pos, write_pos] = ring_buffer_.LoadRwPositionsRelaxed();
+    if (NumOutstandingPositions(write_pos, read_pos) == 0)
+      return;
+    PostDrainTask(/*force=*/false);
+    return;
+  }
+
+  // With a callback, set force=true to queue our own drain task before it. The
   // endpoint thread then sends the drain request before it runs the callback.
   //
   // A shared drain task would leave a race:
@@ -247,9 +277,7 @@ void ProducerRingBufferArbiter::Flush(std::function<void()> callback) {
   // 2. Flush() sees the flag and queues only its callback.
   // 3. The callback runs before the other writer queues the drain task.
   PostDrainTask(/*force=*/true);
-
-  if (callback)
-    task_runner_->PostTask(std::move(callback));
+  task_runner_->PostTask(std::move(callback));
 }
 
 void ProducerRingBufferArbiter::PostDrainTask(bool force) {
@@ -260,8 +288,9 @@ void ProducerRingBufferArbiter::PostDrainTask(bool force) {
   //
   //   writer thread               endpoint thread (the pending task)
   //   -------------               ----------------------------------
-  //   W1. publish a chunk, or     E1. exchange(0)
-  //       leave a failed claim    E2. send DrainV2RingBuffer
+  //   W1. publish a chunk,        E1. exchange(0)
+  //       leave a failed claim,   E2. send DrainV2RingBuffer
+  //       or observe a full ring
   //   W2. fetch_or(1)
   //       - was set: post nothing
   //       - was clear: post a task
@@ -277,7 +306,8 @@ void ProducerRingBufferArbiter::PostDrainTask(bool force) {
   // - So this W2 synchronizes with that E1, and W1 happens before the E2
   //   after it.
   //
-  // Flush() sets |force|. See Flush() for why it cannot share a pending task.
+  // Flush() sets |force| when it has a callback. See Flush() for why that case
+  // cannot share a pending task.
   if (!force && drain_task_pending_.fetch_or(1))
     return;
 

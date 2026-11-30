@@ -84,8 +84,9 @@ class TraceWriterV2ImplTestPeer;
 //   - After each publication. The arbiter asks for a drain only when both
 //     the outstanding positions and the positions reserved since the last
 //     request reach its drain occupancy threshold.
-//   - After failed claims, if the writer drops the data. Only the reader can
-//     move past those positions.
+//   - When dropping data. Failed claims always ask for a drain because only
+//     the reader can move past those positions. A full ring buffer asks for a
+//     drain if new positions were reserved since the last request.
 //   - Before each wait for space.
 // - What to do when no chunk is free: wait for the reader and try again, or
 //   drop the packet. See TryStallForSpace().
@@ -207,9 +208,12 @@ class TraceWriterV2Impl : public TraceWriter,
   // - No reader is attached, so nothing frees space.
   // - The stall deadline passed. Under kStall, this aborts instead.
   //
-  // |claim_failed|: the failed call returned kClaimFailed. Its reserved
-  // positions stay unused until the reader moves past them. So a drop also
-  // asks for a drain.
+  // |claim_failed|: true if the failed call returned kClaimFailed, false if it
+  // returned kFull. On a drop:
+  // - kClaimFailed always asks for a drain, because its reserved positions
+  //   stay unused until the reader moves past them.
+  // - kFull asks for a drain through MaybeRequestDrainOnFull(), unless a drain
+  //   was already requested at the current write_pos.
   //
   // |stall_deadline|: the deadline of the current chunk acquisition. Pass an
   // unset value on the first call for an acquisition, and the same value on

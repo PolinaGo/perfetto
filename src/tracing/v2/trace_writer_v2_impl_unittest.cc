@@ -395,6 +395,97 @@ TEST_F(TraceWriterV2ImplTest, DropWhenFullThenReportLoss) {
   EXPECT_EQ(packets[1].previous_dropped, 0u);
 }
 
+// A kDrop writer hitting kFull asks for a drain when no drain is in flight (for
+// example when in-flight chunks fill the ring below the publication threshold),
+// without repeating drain requests while the ring stays full at the same
+// write_pos.
+TEST_F(TraceWriterV2ImplTest, DropWhenFullRequestsDrainWithoutSpam) {
+  // With 4 chunks and a 50% threshold (2 positions), one published chunk and
+  // three open packets fill the ring without triggering MaybeRequestDrain().
+  CreateRingBufferArbiter(/*num_chunks=*/4, /*drain_occupancy_percent=*/50);
+  AttachReader();
+  // A busy service receives drain requests without draining immediately.
+  ON_CALL(endpoint_, DrainV2RingBuffer()).WillByDefault([this] {
+    ++num_drain_requests_;
+  });
+
+  auto filler0 = CreateWriter(BufferExhaustedPolicy::kDrop);
+  auto filler1 = CreateWriter(BufferExhaustedPolicy::kDrop);
+  auto filler2 = CreateWriter(BufferExhaustedPolicy::kDrop);
+  auto filler3 = CreateWriter(BufferExhaustedPolicy::kDrop);
+  auto writer = CreateWriter(BufferExhaustedPolicy::kDrop);
+  // Stays alive until the end. Its destructor would flush.
+  auto other_writer = CreateWriter(BufferExhaustedPolicy::kDrop);
+
+  // Publish and drain one packet from |writer| so the trace buffer has a
+  // sequence for it when loss is reported later, and |writer| has no cached
+  // chunk left when the ring fills.
+  WritePacket(writer.get(), "seed");
+  Drain();
+  ReadPackets();
+  ASSERT_EQ(num_drain_requests_, 0u);
+  ASSERT_EQ(reader_ring_buffer_->LoadRwPositionsRelaxed().second, 1u);
+
+  {
+    WritePacket(filler0.get(), "published");
+    auto open1 = filler1->NewTracePacket();
+    auto open2 = filler2->NewTracePacket();
+    auto open3 = filler3->NewTracePacket();
+    task_runner_.RunUntilIdle();
+    ASSERT_EQ(num_drain_requests_, 0u);
+    ASSERT_EQ(reader_ring_buffer_->LoadRwPositionsRelaxed().second, 5u);
+
+    // Consecutive drops share one posted drain task and never call into the
+    // endpoint inline.
+    WritePacket(writer.get(), "drop1");
+    WritePacket(writer.get(), "drop2");
+    EXPECT_EQ(writer->drop_count(), 1u);
+    EXPECT_EQ(num_drain_requests_, 0u);
+    task_runner_.RunUntilIdle();
+    EXPECT_EQ(num_drain_requests_, 1u);
+
+    // Further drops while the ring stays full at the same write_pos, even from
+    // another writer entering drop mode, send no more drain requests.
+    WritePacket(writer.get(), "drop3");
+    WritePacket(other_writer.get(), "other_drop");
+    task_runner_.RunUntilIdle();
+    EXPECT_EQ(num_drain_requests_, 1u);
+  }
+  Drain();
+
+  // Refill the ring while |writer| is still in drop mode. Hitting kFull at a
+  // new write_pos asks for a drain again.
+  {
+    WritePacket(filler0.get(), "published2");
+    auto open1 = filler1->NewTracePacket();
+    auto open2 = filler2->NewTracePacket();
+    auto open3 = filler3->NewTracePacket();
+    task_runner_.RunUntilIdle();
+    ASSERT_EQ(num_drain_requests_, 1u);
+    ASSERT_EQ(reader_ring_buffer_->LoadRwPositionsRelaxed().second, 9u);
+
+    WritePacket(writer.get(), "drop4");
+    task_runner_.RunUntilIdle();
+    EXPECT_EQ(num_drain_requests_, 2u);
+    EXPECT_EQ(writer->drop_count(), 1u);
+  }
+  Drain();
+  ReadPackets();
+
+  // Once space returns, |writer| leaves drop mode and delivers a clean packet
+  // with the loss reported.
+  WritePacket(writer.get(), "in flagged chunk");
+  WritePacket(writer.get(), "recovered");
+  writer->Flush();
+  task_runner_.RunUntilIdle();
+  Drain();
+
+  const auto packets = ReadPackets();
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_EQ(packets[0].packet.for_testing().str(), "recovered");
+  EXPECT_NE(packets[0].previous_dropped, 0u);
+}
+
 // Failed claims leave reserved positions that only the reader can move past.
 // A writer that drops after them must still ask for a drain, so the positions
 // do not block later reservations.

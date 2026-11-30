@@ -321,11 +321,18 @@ bool TraceWriterV2Impl::TryStallForSpace(
 
   // Every drop takes this exit.
   if (time_left_ms == 0) {
-    // Failed claims left reserved positions that only the reader can move
-    // past. Until it does, they block the reservations of all writers. An
-    // earlier drain does not cover positions reserved after it.
-    if (claim_failed)
+    if (claim_failed) {
+      // Failed claims left reserved positions that only the reader can move
+      // past. Until it does, they block the reservations of all writers. An
+      // earlier drain does not cover positions reserved after it.
       ring_buffer_arbiter_->RequestDrain();
+    } else {
+      // The ring buffer is full, so no publication can trigger
+      // MaybeRequestDrain() until the reader frees space. Ask for a drain if
+      // new positions were reserved since the last request, without repeating
+      // requests while the ring stays full.
+      ring_buffer_arbiter_->MaybeRequestDrainOnFull();
+    }
     PERFETTO_DLOG(
         "tracing v2: writer %u: %s: dropping data", writer_id(),
         claim_failed ? "no chunk could be claimed" : "ring buffer full");

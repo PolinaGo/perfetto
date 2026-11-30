@@ -66,13 +66,14 @@ class ProducerRingBufferArbiterTestPeer;
 //   and v2 writers of one producer share one ID pool.
 // - Tracks the service reader. See ReaderState.
 // - Delivers drain requests to the endpoint thread, which sends
-//   DrainV2RingBuffer to the service. See MaybeRequestDrain() and
-//   RequestDrain().
+//   DrainV2RingBuffer to the service. See MaybeRequestDrain(),
+//   MaybeRequestDrainOnFull() and RequestDrain().
 // - Runs each Flush() callback after its drain request.
 //
 // Threads:
-// - Writers call ring_buffer(), MaybeRequestDrain(), RequestDrain(),
-//   IsReaderAttached(), Flush() and OnWriterDestroyed() from any thread.
+// - Writers call ring_buffer(), MaybeRequestDrain(),
+//   MaybeRequestDrainOnFull(), RequestDrain(), IsReaderAttached(), Flush()
+//   and OnWriterDestroyed() from any thread.
 //   CreateTraceWriter() can also run on any thread.
 // - Creation, state changes, posted tasks, flush callbacks and service
 //   requests run on the endpoint thread.
@@ -97,8 +98,9 @@ class ProducerRingBufferArbiterTestPeer;
 // - If Create() fails, the endpoint has no arbiter and returns
 //   NullTraceWriters for v2 requests.
 //
-// Flush(callback) posts its own drain task, then the callback. Time goes
-// down. "===>" is a posted task, or an IPC request to the service.
+// Flush(callback) with a non-empty callback posts its own drain task, then the
+// callback. Time goes down. "===>" is a posted task, or an IPC request to the
+// service.
 //
 //  writer thread          endpoint thread             service
 //        |                       |                       |
@@ -281,8 +283,19 @@ class ProducerRingBufferArbiter {
   //   only the endpoint thread may call the endpoint.
   void RequestDrain();
 
-  // Requests a drain after the writer publishes its data. Then runs |callback|
-  // on the endpoint thread. See the class comment for the order.
+  // Asks for a drain when a writer drops data because the ring buffer is full,
+  // unless a drain request was already sent at the current write_pos.
+  // - Always posts a shared drain task, even on the endpoint thread, so
+  //   non-stalling drops never send synchronous IPC.
+  void MaybeRequestDrainOnFull();
+
+  // Requests a drain after the writer publishes its data. If |callback| is
+  // non-empty, posts its own drain task and then runs |callback| on the
+  // endpoint thread. See the class comment for the order.
+  // - Without |callback|, does nothing if no positions are outstanding
+  //   (write_pos == read_pos), and otherwise shares a pending drain task.
+  // - Always posts a task rather than sending inline, even on the endpoint
+  //   thread, because Flush() does not know the writer's policy.
   // - Does not wait for a service ack.
   // - If the endpoint destroys this object before the drain task runs, the
   //   task sends nothing. The endpoint thread still runs |callback|.
@@ -311,7 +324,8 @@ class ProducerRingBufferArbiter {
 
   // Posts a drain task to the endpoint thread. Callable from any thread.
   // - Without |force|, requests share a pending task.
-  // - |force| posts a new task so Flush() can place its callback after it.
+  // - |force| posts a new task so Flush() with a callback can place it after
+  //   the drain.
   // - The task clears |drain_task_pending_|, then calls SendDrainRequest().
   void PostDrainTask(bool force);
 
@@ -359,8 +373,8 @@ class ProducerRingBufferArbiter {
   std::atomic<uint32_t> drain_task_pending_{0};
   // write_pos stored right before the last drain request.
   // Written only on the endpoint thread in SendDrainRequest() and read relaxed
-  // by writers in MaybeRequestDrain(), because a stale or newer value only
-  // causes an extra drain request.
+  // by writers in MaybeRequestDrain() and MaybeRequestDrainOnFull(), because a
+  // stale value only causes an extra drain request.
   std::atomic<uint32_t> last_drain_request_write_pos_{0};
 
   PERFETTO_THREAD_CHECKER(thread_checker_)
