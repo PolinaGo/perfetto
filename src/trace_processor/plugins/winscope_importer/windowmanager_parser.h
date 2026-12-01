@@ -64,6 +64,7 @@ class WindowManagerParser {
   WinscopeContext* const context_;
   WindowManagerHierarchyWalker hierarchy_walker_;
   DfsWalkStrategy dfs_strategy_;
+  IterateWalkStrategy iterate_strategy_;
   util::ProtoToArgsParser args_parser_;
   std::optional<tables::WinscopeTransformTable::Id> transform_id_;
 };

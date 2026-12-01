@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/protozero/field.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/windowmanager.pbzero.h"
 
@@ -73,6 +75,42 @@ class DfsWalkStrategy : public WalkStrategy {
                                    WindowContainerChildProto::Decoder&,
                                int32_t parent_token,
                                uint32_t child_index)>& onChild);
+};
+
+class IterateWalkStrategy : public WalkStrategy {
+ public:
+  IterateWalkStrategy();
+  ~IterateWalkStrategy() override;
+
+  void Walk(
+      const com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
+          entry,
+      const std::function<void(const com::android::internal::pbzero::
+                                   RootWindowContainerProto::Decoder&)>& onRoot,
+      const std::function<void(const com::android::internal::pbzero::
+                                   WindowContainerChildProto::Decoder&,
+                               int32_t parent_token,
+                               uint32_t child_index)>& onChild) override;
+
+ private:
+  com::android::internal::pbzero::WindowContainerProto::Decoder
+  GetWindowContainer(
+      const com::android::internal::pbzero::WindowContainerChildProto::Decoder&
+          child) const;
+
+  base::FlatHashMap<int32_t, protozero::ConstBytes> BuildTokenToChildMap(
+      const com::android::internal::pbzero::WindowManagerServiceDumpProto::
+          Decoder& service) const;
+
+  void WalkChildren(
+      const com::android::internal::pbzero::WindowContainerProto::Decoder&
+          window_container,
+      int32_t parent_token,
+      const base::FlatHashMap<int32_t, protozero::ConstBytes>& token_to_child,
+      const std::function<void(const com::android::internal::pbzero::
+                                   WindowContainerChildProto::Decoder&,
+                               int32_t parent_token,
+                               uint32_t child_index)>& onChild) const;
 };
 
 }  // namespace perfetto::trace_processor::winscope

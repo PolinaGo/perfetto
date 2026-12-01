@@ -51,11 +51,17 @@ void WindowManagerParser::Parse(int64_t timestamp,
   com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
       service_decoder(entry_decoder.window_manager_service());
 
+  bool is_incremental_trace =
+      service_decoder.has_version() && service_decoder.version() >= 2;
+  WalkStrategy* walk_strategy =
+      is_incremental_trace ? static_cast<WalkStrategy*>(&iterate_strategy_)
+                           : static_cast<WalkStrategy*>(&dfs_strategy_);
+
   auto snapshot_id =
       InsertSnapshotRow(timestamp, entry_decoder, service_decoder, sequence_id);
 
   auto result =
-      hierarchy_walker_.ExtractWindowContainers(dfs_strategy_, entry_decoder);
+      hierarchy_walker_.ExtractWindowContainers(*walk_strategy, entry_decoder);
   if (result.has_parse_error) {
     context_->trace_processor_context_->stats_tracker->IncrementStats(
         stats::winscope_windowmanager_parse_errors);
